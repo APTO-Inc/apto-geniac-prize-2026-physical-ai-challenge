@@ -1,0 +1,52 @@
+<!-- Task mug (hexagonal body, 110 g). Frame: origin at the centre of the bottom face, handle along +X.
+     Collision: 13 convex pieces (bottom, 7 wall pieces, 5 handle pieces); the cup is hollow and the handle open. -->
+<mujoco model="mug_hex">
+  <compiler angle="radian" meshdir="meshes" />
+  <default>
+    <default class="mug_hex_collision">
+      <geom type="mesh" group="3" contype="1" conaffinity="1" condim="4" priority="2" friction="0.8 0.01 0.0001" solref="0.005 1" rgba="0.2 0.6 0.9 0.5" />
+    </default>
+    <default class="mug_hex_visual">
+      <geom type="mesh" group="2" contype="0" conaffinity="0" mass="0" />
+    </default>
+  </default>
+  <asset>
+    <mesh name="mug_hex_vis_body" file="mug_hex_vis_body.obj" />
+    <material name="mug_hex_body_mat" rgba="0.1000 0.4000 0.4200 1" specular="0.2" shininess="0.3" />
+    <mesh name="mug_hex_vis_handle" file="mug_hex_vis_handle.obj" />
+    <material name="mug_hex_handle_mat" rgba="0.1000 0.4000 0.4200 1" specular="0.2" shininess="0.3" />
+    <mesh name="mug_hex_col_bottom" file="mug_hex_col_bottom.obj" />
+    <mesh name="mug_hex_col_wall_00" file="mug_hex_col_wall_00.obj" />
+    <mesh name="mug_hex_col_wall_01" file="mug_hex_col_wall_01.obj" />
+    <mesh name="mug_hex_col_wall_02" file="mug_hex_col_wall_02.obj" />
+    <mesh name="mug_hex_col_wall_03" file="mug_hex_col_wall_03.obj" />
+    <mesh name="mug_hex_col_wall_04" file="mug_hex_col_wall_04.obj" />
+    <mesh name="mug_hex_col_wall_05" file="mug_hex_col_wall_05.obj" />
+    <mesh name="mug_hex_col_wall_06" file="mug_hex_col_wall_06.obj" />
+    <mesh name="mug_hex_col_handle_00" file="mug_hex_col_handle_00.obj" />
+    <mesh name="mug_hex_col_handle_01" file="mug_hex_col_handle_01.obj" />
+    <mesh name="mug_hex_col_handle_02" file="mug_hex_col_handle_02.obj" />
+    <mesh name="mug_hex_col_handle_03" file="mug_hex_col_handle_03.obj" />
+    <mesh name="mug_hex_col_handle_04" file="mug_hex_col_handle_04.obj" />
+  </asset>
+  <worldbody>
+    <body name="mug_hex">
+      <freejoint name="mug_hex_free" />
+      <geom class="mug_hex_visual" name="mug_hex_vis_body" mesh="mug_hex_vis_body" material="mug_hex_body_mat" />
+      <geom class="mug_hex_visual" name="mug_hex_vis_handle" mesh="mug_hex_vis_handle" material="mug_hex_handle_mat" />
+      <geom class="mug_hex_collision" name="mug_hex_col_bottom" mesh="mug_hex_col_bottom" mass="0.01353206" />
+      <geom class="mug_hex_collision" name="mug_hex_col_wall_00" mesh="mug_hex_col_wall_00" mass="0.00927439" />
+      <geom class="mug_hex_collision" name="mug_hex_col_wall_01" mesh="mug_hex_col_wall_01" mass="0.01362134" />
+      <geom class="mug_hex_collision" name="mug_hex_col_wall_02" mesh="mug_hex_col_wall_02" mass="0.01362134" />
+      <geom class="mug_hex_collision" name="mug_hex_col_wall_03" mesh="mug_hex_col_wall_03" mass="0.01362134" />
+      <geom class="mug_hex_collision" name="mug_hex_col_wall_04" mesh="mug_hex_col_wall_04" mass="0.01362134" />
+      <geom class="mug_hex_collision" name="mug_hex_col_wall_05" mesh="mug_hex_col_wall_05" mass="0.00927439" />
+      <geom class="mug_hex_collision" name="mug_hex_col_wall_06" mesh="mug_hex_col_wall_06" mass="0.00752913" />
+      <geom class="mug_hex_collision" name="mug_hex_col_handle_00" mesh="mug_hex_col_handle_00" mass="0.00265360" />
+      <geom class="mug_hex_collision" name="mug_hex_col_handle_01" mesh="mug_hex_col_handle_01" mass="0.00149842" />
+      <geom class="mug_hex_collision" name="mug_hex_col_handle_02" mesh="mug_hex_col_handle_02" mass="0.00608935" />
+      <geom class="mug_hex_collision" name="mug_hex_col_handle_03" mesh="mug_hex_col_handle_03" mass="0.00497920" />
+      <geom class="mug_hex_collision" name="mug_hex_col_handle_04" mesh="mug_hex_col_handle_04" mass="0.00068410" />
+    </body>
+  </worldbody>
+</mujoco>

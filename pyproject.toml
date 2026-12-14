@@ -1,0 +1,43 @@
+[project]
+name = "geniac-sim"
+version = "0.1.0"
+description = "GENIAC-PRIZE 2026 APTO challenge qualifier: MuJoCo task environments, scripted expert, LeRobot recorder and local evaluation"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mujoco==4.1.0",
+    "openarm-mujoco==3.1.0",
+    "gymnasium==1.4.0",
+    "numpy==2.5.5",
+    "torch==2.15.0",
+    "torchvision==0.29.2",
+    "lerobot[dataset]==0.7.1",
+    "av==15.1.0",
+    "pillow==13.0.0",
+]
+
+[project.scripts]
+geniac-demo = "geniac_sim.cli.demo:main"
+geniac-record = "geniac_sim.cli.record:main"
+geniac-eval = "geniac_sim.cli.evaluate:main"
+geniac-render = "geniac_sim.cli.render:main"
+geniac-view = "geniac_sim.cli.view:main"
+
+[dependency-groups]
+dev = ["pytest==9.0.2"]
+
+[build-system]
+requires = ["hatchling==1.29.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/geniac_sim"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: runs scripted episodes (minutes)"]
+
+[tool.ruff]
+line-length = 120

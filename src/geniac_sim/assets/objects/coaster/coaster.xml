@@ -1,0 +1,27 @@
+<!-- Task coaster with a red direction mark along +X. Frame: origin at the centre of the bottom face; top face
+     5 mm above it. Mocap body: placed by the environment at reset. -->
+<mujoco model="coaster">
+  <compiler angle="radian" meshdir="meshes" />
+  <default>
+    <default class="coaster_collision">
+      <geom type="mesh" group="3" contype="1" conaffinity="1" condim="4" priority="2" friction="0.8 0.01 0.0001" solref="0.005 1" rgba="0.2 0.6 0.9 0.5" />
+    </default>
+    <default class="coaster_visual">
+      <geom type="mesh" group="2" contype="0" conaffinity="0" mass="0" />
+    </default>
+  </default>
+  <asset>
+    <mesh name="coaster_vis_disc" file="coaster_vis_disc.obj" />
+    <material name="coaster_disc_mat" rgba="0.2500 0.2500 0.2700 1" specular="0.2" shininess="0.3" />
+    <mesh name="coaster_vis_mark" file="coaster_vis_mark.obj" />
+    <material name="coaster_mark_mat" rgba="0.8500 0.1000 0.1000 1" specular="0.2" shininess="0.3" />
+    <mesh name="coaster_col_disc" file="coaster_col_disc.obj" />
+  </asset>
+  <worldbody>
+    <body name="coaster" mocap="true">
+      <geom class="coaster_visual" name="coaster_vis_disc" mesh="coaster_vis_disc" material="coaster_disc_mat" />
+      <geom class="coaster_visual" name="coaster_vis_mark" mesh="coaster_vis_mark" material="coaster_mark_mat" />
+      <geom class="coaster_collision" name="coaster_col_disc" mesh="coaster_col_disc" mass="0.001" />
+    </body>
+  </worldbody>
+</mujoco>

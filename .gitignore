@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+# outputs of the tools
+/data/
+/outputs/
+/eval_results/
+/renders/
+/videos/
+MUJOCO_LOG.TXT
+.DS_Store
