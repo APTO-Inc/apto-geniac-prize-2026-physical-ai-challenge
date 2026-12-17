@@ -20,6 +20,7 @@ from geniac_sim.scoring import (
     heading_deg,
     hold_steps,
     horizontal_direction_error_deg,
+    place_fraction,
     quat_x_axis,
     quat_z_axis,
     tilt_deg,
@@ -316,7 +317,7 @@ def test_place_position_is_measured_at_the_mug_centre_not_its_origin():
     result = run_one(lift_then(sample))
     assert result["place_dist"] == pytest.approx(0.0525, abs=1e-4)
     assert result["placed"] is False and result["upright"] is False
-    assert result["place_frac"] == pytest.approx((0.10 - 0.0525) / 0.08, abs=1e-3)
+    assert result["place_frac"] == pytest.approx((0.06 - 0.0525) / 0.05, abs=1e-3)
     assert result["score"] == pytest.approx(0.3 + 0.4 * result["place_frac"], abs=1e-4)
 
 
@@ -361,18 +362,18 @@ def test_motion_below_the_rest_limits_still_counts_as_placed():
 @pytest.mark.parametrize(
     ("offset", "place_frac", "placed"),
     [
-        ((0.019, 0.0), 1.0, True),
-        ((0.0, -0.019), 1.0, True),
-        ((0.021, 0.0), 0.9875, False),  # just past the full-credit distance
-        ((0.0, -0.06), 0.5, False),  # halfway between 2 and 10 cm
-        ((0.06 * math.sqrt(0.5), 0.06 * math.sqrt(0.5)), 0.5, False),  # the distance counts, not each axis
-        ((0.09, 0.0), 0.125, False),  # beside the coaster on the table
-        ((0.0999, 0.0), 0.00125, False),
-        ((0.10, 0.0), 0.0, False),
-        ((0.0, 0.12), 0.0, False),
+        ((0.009, 0.0), 1.0, True),
+        ((0.0, -0.009), 1.0, True),
+        ((0.011, 0.0), 0.98, False),  # just past the full-credit distance
+        ((0.0, -0.035), 0.5, False),  # halfway between 1 and 6 cm
+        ((0.035 * math.sqrt(0.5), 0.035 * math.sqrt(0.5)), 0.5, False),  # the distance counts, not each axis
+        ((0.055, 0.0), 0.1, False),  # close to the zero-credit distance
+        ((0.0599, 0.0), 0.002, False),
+        ((0.06, 0.0), 0.0, False),
+        ((0.0, 0.08), 0.0, False),
     ],
 )
-def test_place_credit_falls_linearly_from_2_to_10_cm(offset: tuple[float, float], place_frac: float, placed: bool):
+def test_place_credit_falls_linearly_from_1_to_6_cm(offset: tuple[float, float], place_frac: float, placed: bool):
     result = run_one(lift_then(on_coaster(offset=offset)))
     assert result["place_frac"] == pytest.approx(place_frac, abs=1e-3)
     assert result["placed"] is placed
@@ -381,7 +382,7 @@ def test_place_credit_falls_linearly_from_2_to_10_cm(offset: tuple[float, float]
 
 def test_partial_place_scales_the_time_bonus():
     cfg = dataclasses.replace(CFG, w_time=0.25)
-    result = run_one(lift_then(on_coaster(offset=(0.06, 0.0))), cfg=cfg)
+    result = run_one(lift_then(on_coaster(offset=(0.035, 0.0))), cfg=cfg)
     assert result["time_frac"] == pytest.approx(1.0)
     assert result["score"] == pytest.approx(0.3 + 0.5 * (0.4 + 0.1 + 0.2 + 0.25), abs=1e-3)
 
@@ -446,7 +447,7 @@ MIXED_CASES: list[tuple[list[Sample], float]] = [
     (lift_then(on_its_side()), 0.7),
     (lift_then(upside_down()), 0.7),
     (lift_then(on_coaster(gripper_clear=False)), 0.3),
-    (lift_then(on_coaster(offset=(0.021, 0.0))), 0.99125),
+    (lift_then(on_coaster(offset=(0.011, 0.0))), 0.986),
     (pushed_onto_coaster() + [on_coaster()] * (2 * ONE_S), 0.7),
     (lift_then(on_coaster(), steps=2 * ONE_S) + [on_table()] * 5, 0.3),
 ]
@@ -769,6 +770,12 @@ def test_heading_and_horizontal_direction_error():
     assert horizontal_direction_error_deg(tilted, yaw(0.0)).item() == pytest.approx(30.0, abs=1e-3)
 
 
+def test_place_fraction():
+    dists = torch.tensor([0.0, 0.01, 0.0184, 0.035, 0.06, 0.10])
+    expected = torch.tensor([1.0, 1.0, 0.832, 0.5, 0.0, 0.0])
+    torch.testing.assert_close(place_fraction(dists, 0.01, 0.06), expected, rtol=0.0, atol=1e-6)
+
+
 def test_handle_fraction():
     errors = torch.tensor([0.0, 10.0, 27.5, 45.0, 90.0, 180.0])
     expected = torch.tensor([1.0, 1.0, 0.5, 0.0, 0.0, 0.0])
@@ -791,8 +798,8 @@ def test_cfg_defaults_are_the_published_values():
         "grasp_hold_s": 0.5,
         "lift_height": 0.05,
         "lift_hold_s": 1.0,
-        "place_full_dist": 0.02,
-        "place_zero_dist": 0.10,
+        "place_full_dist": 0.01,
+        "place_zero_dist": 0.06,
         "place_hold_s": 1.0,
         "rest_lin_vel": 0.01,
         "rest_ang_vel": 0.10,

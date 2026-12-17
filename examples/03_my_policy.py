@@ -3,7 +3,9 @@ every 1/30 s with the observation only (no object poses).
 
     uv run geniac-eval --policy examples/03_my_policy.py:MyPolicy --task table --episodes 3
 
-This one only holds the start pose with the grippers open (score 0). Replace ``act`` with your model.
+This one only holds the start pose with the grippers open. That scores 0 on most layouts, but gets the reach points
+(0.15) when a mug comes within 2 cm of a fingertip: on 1 of the 100 table practice seeds and on 18 of the 100 circle
+practice seeds (the mug riding the belt passes the hands). Replace ``act`` with your model.
 """
 
 import numpy as np

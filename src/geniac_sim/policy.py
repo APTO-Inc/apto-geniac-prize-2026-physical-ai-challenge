@@ -1,5 +1,4 @@
-"""The policy interface used by the local evaluation (provisional until the submission format is published with
-v1.0), and ready-made policies.
+"""The policy interface used by the local and the official evaluation, and ready-made policies.
 
 A policy is any object with two methods::
 

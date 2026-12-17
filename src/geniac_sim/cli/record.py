@@ -3,6 +3,9 @@
     geniac-record --task table --demos 50 --root data/table_50
     geniac-record --task circle --demos 20 --root data/circle_20 --seed-start 5000
     geniac-record --task table --demos 10 --root data/small --cameras ceiling,wrist_right --image-downscale 2
+    geniac-record --task table --mugs 2 --demos 10 --root data/table_2mugs_10
+    geniac-record --task table --mug-model teacup --demos 10 --root data/table_teacup_10
+    geniac-record --task circle --demos 10 --root data/circle_9cms --belt-speed 9
 
 The expert first runs on seeds from --seed-start without cameras; failed demos are dropped (--keep-failed keeps
 them). The successful seeds are then run again with the cameras and recorded. One frame every 1/30 s:
@@ -16,8 +19,13 @@ them). The successful seeds are then run again with the cameras and recorded. On
                               millimetres (uint16 in the environment), stored by LeRobot's depth encoder (12-bit,
                               lossless after quantization); divided by --image-downscale (every n-th pixel)
 
-The dataset is written to --root only (nothing is uploaded). A summary of the recorded seeds and results is saved
-as <root>/geniac_record.json.
+The dataset is written to --root only (nothing is uploaded). A summary of the recorded seeds and results (and the
+number of mugs, the mug model choice, the belt speed and the appearance, needed to replay an episode) is saved as
+<root>/geniac_record.json. With several mugs (--mugs 2 or 3) a demo counts as successful when every mug is placed,
+and the frames carry the instruction for several mugs. --mug-model chooses the mug models (as for geniac-demo).
+
+Appearance: by default the mug colours vary per episode, as in the evaluation; --appearance all also varies the
+light and the table sheet colour (augmentation), --appearance none keeps Enactic's look.
 
 Smaller recordings for slow laptops: --cameras (a subset) and --image-downscale 2 or 4. The evaluation always
 renders all five camera images at full size: a policy trained on downscaled images must downscale them itself
@@ -35,7 +43,18 @@ from pathlib import Path
 
 import numpy as np
 
-from .common import default_workers, parse_cameras, pool
+from .common import (
+    add_appearance_arg,
+    add_belt_args,
+    add_mugs_arg,
+    appearance_arg,
+    belt_speed_arg,
+    check_belt_task,
+    default_workers,
+    mug_models_arg,
+    parse_cameras,
+    pool,
+)
 
 os.environ.setdefault("TQDM_DISABLE", "1")  # LeRobot's merge step: no progress bars (read when tqdm is imported)
 
@@ -46,10 +65,10 @@ _W: dict = {}
 
 
 # ---------------------------------------------------------------------------------------------------- screening
-def _screen_init(task: str, until: str) -> None:
+def _screen_init(task: str, until: str, n_mugs: int = 1, mugs=None, belt_speed=None) -> None:
     from ..env import GeniacEnv
 
-    _W["env"] = GeniacEnv(task, cameras=None)
+    _W["env"] = GeniacEnv(task, cameras=None, n_mugs=n_mugs, mugs=mugs, belt_speed=belt_speed)
     _W["until"] = until
 
 
@@ -107,10 +126,12 @@ def _record_shard(job: dict) -> dict:
 
     from ..env import GeniacEnv
     from ..images import downscale, downscale_depth
-    from ..rollout import TASK_TEXT, run_expert
+    from ..rollout import run_expert, task_text
 
     _quiet_logs()
-    env = GeniacEnv(job["task"], cameras=job["cameras"])
+    env = GeniacEnv(job["task"], cameras=job["cameras"], n_mugs=job["n_mugs"], mugs=job["mugs"],
+                    belt_speed=job["belt_speed"], appearance=job["appearance"])
+    text = task_text(env.n_mugs)
     root = Path(job["root"])
     ds = LeRobotDataset.create(job["repo_id"], FPS, _features(job["cameras"], env._res, job["downscale"]), root=root,
                                robot_type="openarm_v2_cell_mujoco", use_videos=True, streaming_encoding=True,
@@ -123,7 +144,7 @@ def _record_shard(job: dict) -> dict:
         t0 = time.perf_counter()
 
         def frame(obs, action):
-            f = {"task": TASK_TEXT, "observation.state": obs["state"], "action": np.asarray(action, np.float32)}
+            f = {"task": text, "observation.state": obs["state"], "action": np.asarray(action, np.float32)}
             for c in job["cameras"]:
                 f[f"observation.images.{c}"] = downscale(obs["images"][c], job["downscale"])
             for c in obs.get("depth", {}):
@@ -148,6 +169,8 @@ def _record_shard(job: dict) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--task", choices=("table", "circle"), default="table")
+    add_mugs_arg(ap)
+    add_belt_args(ap)
     ap.add_argument("--demos", type=int, default=10, help="number of demos to record")
     ap.add_argument("--root", required=True, help="dataset directory (must not exist, or use --overwrite)")
     ap.add_argument("--repo-id", default="", help="dataset name (default: local/<root directory name>)")
@@ -156,10 +179,11 @@ def main() -> None:
     ap.add_argument("--keep-failed", action="store_true", help="record failed demos too (no screening)")
     ap.add_argument("--until", choices=("done", "end"), default="done",
                     help="done: stop when the expert's script ends (it ends by holding still for a moment); "
-                    "end: full 30 s")
+                    "end: the full episode (30 s per mug)")
     ap.add_argument("--cameras", default="all",
                     help="comma-separated subset of ceiling,head_left,head_right,wrist_left,wrist_right (default: all)")
     ap.add_argument("--image-downscale", type=int, default=1, choices=(1, 2, 4))
+    add_appearance_arg(ap)
     ap.add_argument("--vcodec", default="libsvtav1", help="LeRobot video codec: libsvtav1 (LeRobot's default), "
                     "libx264, h264_videotoolbox (Mac), h264_nvenc (NVIDIA)")
     ap.add_argument("--crf", type=int, default=None, help="codec quality (default: LeRobot's)")
@@ -167,6 +191,8 @@ def main() -> None:
     ap.add_argument("--screen-workers", type=int, default=0, help="screening processes (default: CPU count - 1)")
     ap.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()
+    check_belt_task(a, a.task)
+    belt_speed = belt_speed_arg(a, a.task)
 
     root = Path(a.root)
     if root.exists():
@@ -175,6 +201,7 @@ def main() -> None:
         shutil.rmtree(root)
     repo_id = a.repo_id or f"local/{root.name}"
     cameras = parse_cameras(a.cameras)
+    mugs = mug_models_arg(a.mug_model, a.mugs)
     t_start = time.perf_counter()
 
     # 1. screening (no cameras)
@@ -185,12 +212,14 @@ def main() -> None:
         seeds = []
         sw = a.screen_workers or default_workers(False)
         nxt = a.seed_start
-        with pool(sw, _screen_init, (a.task, a.until)) as p:
+        with pool(sw, _screen_init, (a.task, a.until, a.mugs, mugs, belt_speed)) as p:
             while len(seeds) < a.demos and nxt < a.seed_start + a.max_seeds:
                 batch = list(range(nxt, min(nxt + max(2 * sw, 2 * (a.demos - len(seeds))),
                                             a.seed_start + a.max_seeds)))
                 nxt = batch[-1] + 1
                 for r in p.imap(_screen, batch):
+                    if r["skipped"] and not r["no_grasp_window"]:  # the same for every layout: stop here
+                        raise SystemExit(f"the scripted expert cannot run with this belt speed: {r['skipped']}")
                     screened.append(r)
                     if r["success"] and len(seeds) < a.demos:
                         seeds.append(r["seed"])
@@ -205,7 +234,8 @@ def main() -> None:
     shard_root = root.parent / f".{root.name}_shards" if workers > 1 else None
     jobs = []
     for k in range(workers):
-        jobs.append(dict(task=a.task, seeds=seeds[k::workers], cameras=cameras, downscale=a.image_downscale,
+        jobs.append(dict(task=a.task, n_mugs=a.mugs, mugs=mugs, belt_speed=belt_speed, seeds=seeds[k::workers],
+                         cameras=cameras, downscale=a.image_downscale, appearance=appearance_arg(a),
                          vcodec=a.vcodec, crf=a.crf, keep_failed=a.keep_failed, until=a.until, shard=k,
                          repo_id=repo_id if workers == 1 else f"local/shard{k}",
                          root=str(root if workers == 1 else shard_root / f"shard{k}")))
@@ -240,8 +270,11 @@ def main() -> None:
     import geniac_sim
 
     summary = {
-        "task": a.task, "repo_id": repo_id, "root": str(root), "fps": ds.fps, "episodes": ds.num_episodes,
-        "frames": ds.num_frames, "cameras": list(cameras), "image_downscale": a.image_downscale, "vcodec": a.vcodec,
+        "task": a.task, "n_mugs": a.mugs, "mug_models": mugs, "belt_speed": belt_speed, "repo_id": repo_id,
+        "root": str(root), "fps": ds.fps,
+        "episodes": ds.num_episodes,
+        "frames": ds.num_frames, "cameras": list(cameras), "image_downscale": a.image_downscale,
+        "appearance": appearance_arg(a), "vcodec": a.vcodec,
         "until": a.until, "size_mb": round(size_mb, 1), "geniac_sim": geniac_sim.__version__,
         "screening": {"tried": len(screened), "succeeded": sum(r["success"] for r in screened)} if screened else None,
         "recorded_seeds": [r["seed"] for r in recorded], "record_wall_s": round(t_rec, 1),

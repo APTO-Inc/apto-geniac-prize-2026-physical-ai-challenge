@@ -31,7 +31,10 @@ actions, states = np.stack(columns["action"]), np.stack(columns["observation.sta
 print(f"episode {args.episode}: task {record['task']}, seed {detail['seed']}, {len(actions)} frames, "
       f"recorded score {detail['score']}")
 
-env = GeniacEnv(record["task"], cameras="all" if args.video else None)
+env = GeniacEnv(record["task"], cameras="all" if args.video else None, n_mugs=record.get("n_mugs", 1),
+                mugs=record.get("mug_models"),  # the mug model choice of the demos (None: the default model)
+                belt_speed=record.get("belt_speed"),  # the belt speed the demos were recorded with (None: default)
+                appearance=record.get("appearance", True))
 obs, info = env.reset(seed=detail["seed"])
 writer = Mp4Writer(args.video) if args.video else None
 max_diff = 0.0

@@ -1,6 +1,6 @@
 [project]
 name = "geniac-sim"
-version = "0.1.0"
+version = "1.0.0"
 description = "GENIAC-PRIZE 2026 APTO challenge qualifier: MuJoCo task environments, scripted expert, LeRobot recorder and local evaluation"
 readme = "README.md"
 license = "Apache-2.0"
@@ -24,6 +24,7 @@ geniac-record = "geniac_sim.cli.record:main"
 geniac-eval = "geniac_sim.cli.evaluate:main"
 geniac-render = "geniac_sim.cli.render:main"
 geniac-view = "geniac_sim.cli.view:main"
+geniac-submit = "geniac_sim.cli.submit:main"
 
 [dependency-groups]
 dev = ["pytest==9.0.2"]

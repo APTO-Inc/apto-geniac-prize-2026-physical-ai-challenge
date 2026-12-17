@@ -17,7 +17,9 @@ Conventions
 * World frame with Z up. Metres, seconds. Quaternions are (w, x, y, z).
 * Mug frame: origin at the centre of the bottom face, body axis along local
   +Z, handle along local +X. The "mug centre" is the point ``mug_height / 2``
-  up the body axis from the origin.
+  up the body axis from the origin. Each row may have its own mug height (the
+  ``mug_height`` argument of ``EpisodeScorer.update``; ``cfg.mug_height`` for
+  every row if it is not given).
 * Coaster frame: origin at the centre of the bottom face, direction mark along
   local +X. Its top face is ``coaster_thickness`` above the origin.
 
@@ -45,16 +47,20 @@ With the default weights the base stages (reach, grasp, lift, place, upright) ad
    * the mug centre is horizontally closer than ``place_zero_dist`` to the
      coaster origin;
    * the mug centre is between 0 and ``place_max_center_height`` above the
-     coaster top (2 mm below 0 is tolerated for contact penetration);
+     coaster top (2 mm below 0 is tolerated for contact penetration). The limit
+     is for a mug of ``cfg.mug_height``; for a row with another height it moves
+     with the upright mug's centre, by half the height difference, so every
+     mug has the same margin above its upright centre (``place_height_limit``);
    * the mug is at rest: speed at most ``rest_lin_vel`` and angular speed at
      most ``rest_ang_vel``;
    * ``gripper_clear`` is true: no robot part touches the mug and every
      fingertip pad is at least 3 cm from it.
 
    ``place_frac`` is 0 unless the mug is settled. It is 1 when the horizontal distance at the latest step is at
-   most ``place_full_dist`` and falls linearly to 0 at ``place_zero_dist``. ``placed`` (full placement) means
-   ``place_frac`` is 1. Upright, handle and time are scaled by ``place_frac``: a mug set down off the centre
-   earns the same fraction of them.
+   most ``place_full_dist`` (1 cm) and falls linearly to 0 at ``place_zero_dist`` (6 cm), which is also the
+   horizontal limit of the settled condition above. ``placed`` (full placement) means ``place_frac`` is 1.
+   Upright, handle and time are scaled by ``place_frac``: a mug set down off the centre earns the same fraction of
+   them.
 
    Place is not kept. A mug that is moved or knocked away afterwards
    loses it, together with upright, handle and time.
@@ -108,12 +114,12 @@ class ScoringCfg:
     lift_hold_s: float = 1.0
 
     # Place
-    place_full_dist: float = 0.02  # full place credit up to this horizontal distance [m]
-    place_zero_dist: float = 0.10  # no place credit from this horizontal distance [m]
+    place_full_dist: float = 0.01  # full place credit up to this horizontal distance [m]
+    place_zero_dist: float = 0.06  # no place credit from this horizontal distance [m]; also the settled limit
     place_hold_s: float = 1.0
     rest_lin_vel: float = 0.01  # m/s
     rest_ang_vel: float = 0.10  # rad/s
-    place_max_center_height: float = 0.06  # an upright mug on the coaster is at mug_height / 2
+    place_max_center_height: float = 0.06  # for a mug of mug_height (upright on the coaster at mug_height / 2)
 
     # Upright and handle
     upright_tilt_deg: float = 15.0
@@ -125,7 +131,7 @@ class ScoringCfg:
     time_zero_s: float = 30.0
 
     # Object dimensions
-    mug_height: float = 0.105  # the kit's mug (scene.MUG_HEIGHT)
+    mug_height: float = 0.105  # the default mug model's (scene.MUG_HEIGHT); rows may give their own heights
     coaster_thickness: float = 0.005
 
     # Weights: base stages (sum 1) and bonuses (handle direction, time)
@@ -218,9 +224,21 @@ def horizontal_direction_error_deg(quat_a: torch.Tensor, quat_b: torch.Tensor) -
     return wrap_to_180(heading_deg(quat_a) - heading_deg(quat_b))
 
 
+def place_fraction(dist: torch.Tensor, full_dist: float, zero_dist: float) -> torch.Tensor:
+    """Share of the place weight earned for a horizontal mug-coaster distance in metres (for a settled mug)."""
+    return ((zero_dist - dist) / (zero_dist - full_dist)).clamp(0.0, 1.0)
+
+
 def handle_fraction(error_deg: torch.Tensor, full_deg: float, zero_deg: float) -> torch.Tensor:
     """Share of the handle weight earned for an unsigned direction error in degrees."""
     return ((zero_deg - error_deg) / (zero_deg - full_deg)).clamp(0.0, 1.0)
+
+
+def place_height_limit(cfg: ScoringCfg, mug_height: float | torch.Tensor) -> float | torch.Tensor:
+    """Highest mug-centre height above the coaster top that counts as on the coaster, for a mug of ``mug_height``
+    (a float or a tensor): ``cfg.place_max_center_height`` for a mug of ``cfg.mug_height``, moved by half the height
+    difference for any other height (the same margin above the upright mug's centre)."""
+    return cfg.place_max_center_height + 0.5 * (mug_height - cfg.mug_height)
 
 
 def hold_steps(hold_s: float, dt: float) -> int:
@@ -305,6 +323,7 @@ class EpisodeScorer:
         reached: torch.Tensor | None = None,
         grasp_contact: torch.Tensor | None = None,
         action: torch.Tensor | None = None,
+        mug_height: float | torch.Tensor | None = None,
     ) -> None:
         """Advance every environment by one control step of length ``dt``.
 
@@ -325,6 +344,10 @@ class EpisodeScorer:
             action: optional (N, A) commanded joint targets, used only for ``mean_sq_jerk``.
                 A step without an action restarts the jerk history, so a jerk
                 sample never spans a gap.
+            mug_height: optional height of each row's mug in m, a float or an (N,) tensor
+                (``cfg.mug_height`` if omitted). It sets the mug centre and the place
+                height limit (``place_height_limit``); the lift is measured at the mug
+                origin and does not depend on it.
         """
         cfg = self.cfg
         n = self.num_envs
@@ -345,6 +368,15 @@ class EpisodeScorer:
             flags[name] = value
         table_z = torch.as_tensor(table_z, dtype=torch.float32, device=self.device)
         _require(table_z.ndim == 0 or table_z.shape == (n,), f"table_z must be a float or have shape ({n},)")
+        if mug_height is None:
+            half_height: float | torch.Tensor = 0.5 * cfg.mug_height
+            max_center_height: float | torch.Tensor = cfg.place_max_center_height
+        else:
+            heights = torch.as_tensor(mug_height, dtype=torch.float32, device=self.device)
+            _require(heights.ndim == 0 or heights.shape == (n,), f"mug_height must be a float or have shape ({n},)")
+            _require(bool((heights > 0.0).all()), "mug_height must be positive")
+            half_height = 0.5 * heights if heights.ndim == 0 else (0.5 * heights)[:, None]
+            max_center_height = place_height_limit(cfg, heights)
         if action is not None:
             _require(action.ndim == 2 and action.shape[0] == n, f"action must have shape ({n}, A)")
             _require(
@@ -366,14 +398,14 @@ class EpisodeScorer:
         self._lifted |= self._lift_steps >= self.lift_hold_steps
 
         # 2. Place: count consecutive steps the mug rests near the coaster, released (the outcome; no lift needed).
-        mug_center = mug_pos_w + 0.5 * cfg.mug_height * quat_z_axis(mug_quat_w)
+        mug_center = mug_pos_w + half_height * quat_z_axis(mug_quat_w)
         xy_distance = torch.linalg.vector_norm(mug_center[:, :2] - coaster_pos_w[:, :2], dim=-1)
         height_above_coaster = mug_center[:, 2] - (coaster_pos_w[:, 2] + cfg.coaster_thickness)
         self._place_dist[:] = xy_distance
         on_coaster = (
             (xy_distance < cfg.place_zero_dist)
             & (height_above_coaster >= -PLACE_PENETRATION_TOL_M)
-            & (height_above_coaster <= cfg.place_max_center_height)
+            & (height_above_coaster <= max_center_height)
         )
         at_rest = (torch.linalg.vector_norm(mug_lin_vel_w, dim=-1) <= cfg.rest_lin_vel) & (
             torch.linalg.vector_norm(mug_ang_vel_w, dim=-1) <= cfg.rest_ang_vel
@@ -416,9 +448,7 @@ class EpisodeScorer:
         lifted = self._lifted.clone()
         settled = self.settled_now
         place_frac = torch.where(
-            settled,
-            ((cfg.place_zero_dist - self._place_dist) / (cfg.place_zero_dist - cfg.place_full_dist)).clamp(0.0, 1.0),
-            zero,
+            settled, place_fraction(self._place_dist, cfg.place_full_dist, cfg.place_zero_dist), zero
         )
         placed = self.placed_now
         place_dist = torch.where(settled, self._place_dist, nan)

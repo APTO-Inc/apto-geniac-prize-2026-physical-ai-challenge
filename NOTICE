@@ -8,7 +8,7 @@ Third-party model
 The robot and the Cell (OpenArm v2 Cell: arms, grippers, lifter, table, walls, lights and cameras) are the MuJoCo
 model published by Enactic, Inc. in the openarm-mujoco package (https://github.com/enactic/openarm_mujoco,
 Apache License 2.0). The kit installs it as a pinned dependency (openarm-mujoco==3.1.0) and loads its files
-unmodified (at run time the kit adds the task objects and varies the lighting and table colour); it is not copied
+unmodified (at run time the kit adds the task objects and can vary the lighting and table colour); it is not copied
 into this repository.
 
 The task objects (mug and coaster, src/geniac_sim/assets/objects/) and all code in this repository are part of

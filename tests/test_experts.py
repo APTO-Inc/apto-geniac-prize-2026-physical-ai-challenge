@@ -38,3 +38,42 @@ def test_circle_expert_skips_layouts_without_plan():
     assert r["no_grasp_window"]
     assert not run_expert(env, KNOWN["circle"][0])["no_grasp_window"]
     assert not run_expert(GeniacEnv("table", cameras=None), 0)["no_grasp_window"]
+
+
+def test_two_mug_table_expert_places_both_and_runs_match_trials():
+    """The several-mug expert runs only candidates whose trial on a copy of the simulation succeeded; the run repeats
+    the trial, so every mug it started on ends placed."""
+    env = GeniacEnv("table", cameras=None, n_mugs=2)
+    r = run_expert(env, 1100004)  # both mugs placed on macOS (Apple silicon)
+    runs = r["expert"]["runs"]
+    assert runs and r["mugs_placed"] == len(runs)
+    assert len({run["coaster"] for run in runs}) == len(runs)
+    for run in runs:
+        assert r["mugs"][run["mug"]]["all_stages"] and r["mugs"][run["mug"]]["coaster"] == run["coaster"]
+
+
+TEACUP = {"table": [0, 2, 13, 14], "circle": [5, 9, 18, 25]}  # the teacup script succeeds here (macOS, Apple silicon)
+
+
+@pytest.mark.parametrize("task", ["table", "circle"])
+def test_expert_places_the_teacup(task):
+    """The scripts take the grasp from the mug model: the teacup is pinched across its round body from any
+    heading."""
+    env = GeniacEnv(task, cameras=None, mugs="teacup")
+    results = [run_expert(env, seed) for seed in TEACUP[task]]
+    assert sum(r["success"] for r in results) >= len(results) - 1, results
+    for r in results:
+        assert r["mugs"][0]["model"] == "teacup" and r["expert"]["model"] == "teacup"
+        if r["success"]:
+            assert r["score"] >= 0.999 and r["placed"] and r["upright"]
+
+
+def test_two_mug_expert_with_mixed_models():
+    """A teacup and the default mug in one episode: each run uses its mug's grasps, and both end placed."""
+    env = GeniacEnv("table", cameras=None, n_mugs=2, mugs=["teacup", "mug_hex"])
+    r = run_expert(env, 3)  # both mugs placed on macOS (Apple silicon)
+    assert [mg["model"] for mg in r["mugs"]] == ["teacup", "mug_hex"]
+    runs = r["expert"]["runs"]
+    assert runs and r["mugs_placed"] == len(runs)
+    for run in runs:
+        assert r["mugs"][run["mug"]]["all_stages"] and r["mugs"][run["mug"]]["coaster"] == run["coaster"]

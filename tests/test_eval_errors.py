@@ -59,3 +59,20 @@ def test_errors_score_zero():
 def test_time_limit_scores_zero():
     r = run_policy(_env(), Slow(), seed=0, time_limit_s=0.05)
     assert r["score"] == 0.0 and "exceeded the limit" in r["error"]
+
+
+class SlowerThanTwoSeconds(Hold):
+    def act(self, observation: dict) -> np.ndarray:
+        time.sleep(0.08)  # 30 steps: 2.4 s
+        return observation["state"].copy()
+
+
+def test_default_time_limit_scales_with_the_episode_length():
+    from geniac_sim.rollout import policy_time_limit
+
+    assert policy_time_limit(30.0) == 60.0 and policy_time_limit(60.0) == 120.0 and policy_time_limit(90.0) == 180.0
+    r = run_policy(_env(), SlowerThanTwoSeconds(), seed=0)  # a 1 s episode allows 60 s / 30 = 2 s
+    assert r["score"] == 0.0 and "limit of 2 s" in r["error"]
+    env = GeniacEnv("table", cameras=None, n_mugs=2, episode_s=1.0)
+    r = run_policy(env, Raises(), seed=0)
+    assert r["n_mugs"] == 2 and len(r["mugs"]) == 2 and r["mugs_placed"] == 0

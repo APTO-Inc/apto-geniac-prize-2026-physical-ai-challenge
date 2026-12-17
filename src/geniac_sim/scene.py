@@ -3,7 +3,7 @@
 The robot and the Cell are Enactic's own MJCF from the ``openarm-mujoco`` package (Apache-2.0), loaded as published:
 joint limits, PD gains, friction, collision pieces, lights and camera poses are Enactic's. This module only adds the
 task objects (mugs, coasters, and for the belt task the belt and the pallets that carry the mugs) and one grasp-frame
-site per gripper (used by the scripted experts).
+site per gripper (used by the scripted experts). Each mug is one of the models of ``mug_models``.
 
 Frames: world Z up, Cell base at the origin, x away from the robot, y to the robot's left. The table top (white
 sheet) is at z = ``TABLE_TOP_Z``. Mug frame: origin at the centre of its bottom face, handle along +X. Coaster frame:
@@ -15,20 +15,22 @@ from __future__ import annotations
 import math
 import warnings
 from dataclasses import dataclass
-from pathlib import Path
 
 import mujoco
 import numpy as np
 
-ASSETS = Path(__file__).resolve().parent / "assets" / "objects"
+from . import mug_models
+
+ASSETS = mug_models.ASSETS
 
 TABLE_TOP_Z = 1.0095
 PHYSICS_DT = 1.0 / 960.0  # Enactic uses 1 ms; 1/960 s gives exactly 32 physics steps per 30 Hz control step
 CONTROL_HZ = 30
 SUBSTEPS = round(1.0 / (CONTROL_HZ * PHYSICS_DT))
 
-MUG_HEIGHT = 0.105  # mug_hex
+MUG_HEIGHT = mug_models.get(mug_models.DEFAULT).height  # the default mug model's; each model has its own height
 COASTER_THICKNESS = 0.005
+COASTER_RADIUS = 0.055
 
 # Camera names in the observation -> camera names in Enactic's MJCF. Resolutions are Enactic's.
 CAMERAS = {
@@ -56,6 +58,10 @@ class SceneSpec:
     n_mugs: int = 1
     n_coasters: int = 1
     belt: bool = False  # circular belt with one pallet per mug
+    mugs: tuple[str, ...] = ()  # model of each mug (``mug_models``); empty: the default model for every mug
+
+    def mug_model(self, i: int) -> str:
+        return self.mugs[i] if self.mugs else mug_models.DEFAULT
 
 
 def cell_xml() -> str:
@@ -65,7 +71,8 @@ def cell_xml() -> str:
 
 
 def build_model(spec: SceneSpec) -> mujoco.MjModel:
-    """Compile the Cell with ``spec.n_mugs`` mugs, ``spec.n_coasters`` coasters and, if asked, the belt."""
+    """Compile the Cell with ``spec.n_mugs`` mugs (of the models ``spec.mugs``), ``spec.n_coasters`` coasters and, if
+    asked, the belt."""
     # Enactic's cell.xml attaches its assembly with an empty prefix, which MuJoCo warns about; harmless here.
     previous = mujoco.get_mju_user_warning()
     mujoco.set_mju_user_warning(lambda msg: None if "empty prefix" in msg else print(f"MuJoCo warning: {msg}"))
@@ -87,7 +94,7 @@ def _build(spec: SceneSpec) -> mujoco.MjModel:
             name=f"{side}_grasp", pos=list(GRASP_IN_EE_POS), quat=list(GRASP_IN_EE_QUAT), size=[0.004] * 3,
             rgba=[0, 1, 0, 1], group=4)
     for i in range(spec.n_mugs):
-        _attach(s, "mug_hex", f"mug{i}/", pos=(1.6 + 0.2 * i, 0.0, 0.0))
+        _attach(s, spec.mug_model(i), f"mug{i}/", pos=(1.6 + 0.2 * i, 0.0, 0.0))
     for j in range(spec.n_coasters):
         _attach(s, "coaster", f"coaster{j}/", pos=(1.6 + 0.2 * j, 0.6, 0.0))
     if spec.belt:
@@ -139,15 +146,17 @@ class Arm:
 
 
 class Objects:
-    """Indices of the mugs and coasters of a compiled scene."""
+    """Indices of the mugs and coasters of a compiled scene. ``mug_model[i]``: the model name of mug i."""
 
     def __init__(self, model: mujoco.MjModel, spec: SceneSpec):
         m = model
-        self.mug_body = [m.body(f"mug{i}/mug_hex").id for i in range(spec.n_mugs)]
+        self.mug_model = [spec.mug_model(i) for i in range(spec.n_mugs)]
+        self.mug_body = [m.body(f"mug{i}/{name}").id for i, name in enumerate(self.mug_model)]
         self.mug_qadr = [m.jnt_qposadr[m.body_jntadr[b]] for b in self.mug_body]
         self.mug_dadr = [m.jnt_dofadr[m.body_jntadr[b]] for b in self.mug_body]
         self.mug_geoms = [[g for g in range(m.ngeom) if m.geom_bodyid[g] == b and m.geom_contype[g]]
                           for b in self.mug_body]
+        self.mug_geom_array = [np.array(gs, dtype=np.int64) for gs in self.mug_geoms]
         self.coaster_body = [m.body(f"coaster{j}/coaster").id for j in range(spec.n_coasters)]
         self.coaster_mocap = [m.body_mocapid[b] for b in self.coaster_body]
         self.coaster_geoms = [[g for g in range(m.ngeom) if m.geom_bodyid[g] == b and m.geom_contype[g]]
