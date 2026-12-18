@@ -83,7 +83,7 @@ class TableRanges:
     yaw_deg: tuple[float, float] = (-180.0, 180.0)  # mug handle and coaster mark, independent
     min_mug_coaster: float = 0.15  # centre distance [m], every mug to every coaster
     min_mug_mug: float = 0.18  # centre distance between mugs [m]
-    min_coaster_coaster: float = 0.22  # centre distance between coasters [m]: their 6 cm placement zones stay apart
+    min_coaster_coaster: float = 0.22  # centre distance between coasters [m]: their 10 cm placement zones stay apart
     spawn_clearance: float = 0.01  # objects at least this far from the robot at its start pose [m]
 
 

@@ -12,7 +12,7 @@ if sys.platform.startswith("linux"):
 
 from gymnasium.envs.registration import register  # noqa: E402
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 register(id="geniac/Table-v0", entry_point="geniac_sim.env:GeniacEnv", kwargs={"task": "table"})
 register(id="geniac/Circle-v0", entry_point="geniac_sim.env:GeniacEnv", kwargs={"task": "circle"})

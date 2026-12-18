@@ -43,8 +43,8 @@ weights).
 The episode always runs to its end (``truncated`` after 30 s per mug); ``terminated`` is never set, because a mug
 that is placed can still be knocked off later and the score is the one at the last step.
 
-``info``: ``score`` and the stage results (``reached``, ``grasped``, ``lifted``, ``placed``, ``place_frac``,
-``place_dist``, ``upright``, ``handle_frac``, ``handle_error_deg``, ``time_frac``, ``all_stages``,
+``info``: ``score`` and the stage results (``reached``, ``grasped``, ``lifted``, ``placed``, ``on_coaster``,
+``place_frac``, ``place_dist``, ``upright``, ``handle_frac``, ``handle_error_deg``, ``time_frac``, ``all_stages``,
 ``time_to_place_s``) of the scorer, ``mean_sq_jerk``, per-mug results under ``mugs`` (each with the ``coaster`` it is
 scored against and its ``model``), and ``step``, ``time_s``, ``seed``, ``task``, ``n_mugs`` and ``mug_models``; after
 ``reset`` also the ``layout`` and the ``appearance`` of the episode. With several mugs the top-level stage results are
@@ -85,7 +85,11 @@ from .scoring import PLACE_PENETRATION_TOL_M, EpisodeScorer, ScoringCfg, place_h
 from .tasks import make_task, spacing_problems
 
 EPISODE_S = 30.0  # per mug: an episode with n mugs lasts n times as long
-PAD_CLEAR_M = 0.03  # a gripper counts as released when its fingertip pads are this far from the mug
+# A mug touches a surface (``on_coaster``) when they are in contact or closer than this [m]. Contacts are soft: a mug
+# at rest sits a fraction of a millimetre into what it stands on, and a mug that rocks or slides lifts off by a
+# fraction of a millimetre for a moment. 1 mm keeps such a mug touching; a gap of 1 mm cannot be seen in any camera
+# image, so a mug counted as not touching the table stands visibly apart from it.
+TOUCH_MARGIN_M = 0.001
 OVERVIEW_EYE = {"table": ((0.82, 0.0, 1.74), (0.38, 0.0, 1.0)), "circle": ((0.82, 0.0, 1.74), (0.38, 0.0, 1.0))}
 PAIRINGS = ("outcome", "fixed")  # "outcome": any mug on any coaster; "fixed": mug i on coaster layout.targets[i]
 SCORE_OVER_MUGS = {"mean": np.mean, "sum": np.sum}  # episode score from the mugs' scores
@@ -108,9 +112,9 @@ def _without_clip_control_warning(prev):
 
 def scoring_cfg(overrides: dict | None = None, n_mugs: int = 1) -> ScoringCfg:
     """The scorer's configuration: the published weights and thresholds, with optional overrides (e.g.
-    ``{"w_lift": ...}``). Coaster thickness is fixed by the coaster; ``mug_height`` is the default mug model's, the
-    height ``place_max_center_height`` refers to (the environment gives the scorer each mug's own height, see
-    ``scoring.place_height_limit``). With several mugs the two times of the time bonus grow with the number of mugs,
+    ``{"w_lift": ...}``). Coaster thickness is fixed by the coaster; ``mug_height`` is the default mug
+    model's, the height ``place_max_center_height`` refers to (the environment gives the scorer each mug's own height,
+    see ``scoring.place_height_limit``). With several mugs the two times of the time bonus grow with the number of mugs,
     like the episode length (full credit by 10 s per mug, none from 30 s per mug); an override of ``time_full_s`` or
     ``time_zero_s`` is used as given."""
     base = ScoringCfg()
@@ -120,17 +124,27 @@ def scoring_cfg(overrides: dict | None = None, n_mugs: int = 1) -> ScoringCfg:
     return ScoringCfg(**kw)
 
 
-def pair_by_outcome(dist: np.ndarray, zone: float) -> list[int]:
-    """Coaster index for each mug from the mug-to-coaster distances ``dist[i][j]`` [m]: the one-to-one pairing
-    with the smallest sum of distances, each distance capped at ``zone`` (the radius beyond which a coaster gives
-    no place credit). A mug outside every zone therefore never changes the pairing of the others; of equal
-    pairings the first in index order is used."""
+def pair_by_outcome(dist: np.ndarray, zone: float, on: np.ndarray | None = None, full_dist: float = 0.01,
+                    coaster_share: float = 0.5) -> list[int]:
+    """Coaster index for each mug from the mug-to-coaster distances ``dist[i][j]`` [m]: the one-to-one pairing with
+    the most place points in total. Mug i on coaster j counts ``coaster_share`` when ``on[i][j]`` (it stands on that
+    coaster; ``on`` omitted: never), plus the rest times the distance part (1 up to ``full_dist``, falling linearly
+    to 0 at ``zone``), and nothing from ``zone`` on, as the scorer counts a mug set down there. Of pairings with
+    equal points the one with the smallest sum of distances, each capped at ``zone``, is used, then the first in
+    index order. A mug outside every zone therefore never changes the pairing of the others."""
     n = len(dist)
-    best, best_cost = None, None
+    best, best_key = None, None
     for perm in itertools.permutations(range(n)):
-        cost = sum(min(float(dist[i][j]), zone) for i, j in enumerate(perm))
-        if best_cost is None or cost < best_cost - 1e-12:
-            best, best_cost = perm, cost
+        points = cost = 0.0
+        for i, j in enumerate(perm):
+            d = float(dist[i][j])
+            cost += min(d, zone)
+            if d < zone:
+                ramp = min(1.0, (zone - d) / (zone - full_dist))
+                points += coaster_share * bool(on is not None and on[i][j]) + (1.0 - coaster_share) * ramp
+        if (best_key is None or points > best_key[0] + 1e-12
+                or (points > best_key[0] - 1e-12 and cost < best_key[1] - 1e-12)):
+            best, best_key = perm, (points, cost)
     return list(best)
 
 
@@ -158,6 +172,7 @@ class _Scene:
         self.arms = {side: Arm(self.model, side) for side in ARMS}
         self.objects = Objects(self.model, spec)
         self.robot_geoms = sorted(self.arms["left"].geoms | self.arms["right"].geoms)
+        self.robot_geom_array = np.array(self.robot_geoms, dtype=np.int64)
         self.appearance = appearance_mod.Appearance(self.model, spec.n_mugs)
         self.heights = torch.tensor([mug_models.get(n).height for n in self.objects.mug_model], dtype=torch.float32)
 
@@ -435,32 +450,45 @@ class GeniacEnv(gym.Env):
 
     def _score_update(self, a: np.ndarray) -> None:
         n = self.n_mugs
-        targets = self._targets = self.mug_targets()
-        mp, mq, lin, ang, cp, cq, clear, reach, grasp = [], [], [], [], [], [], [], [], []
+        targets, on_pairs = self._pairing()
+        self._targets = targets
+        mp, mq, lin, ang, cp, cq, on, bottom, reach, grasp = [], [], [], [], [], [], [], [], [], []
         for i in range(n):
             p, q = self.mug_pose(i)
             v, w = self.mug_velocity(i)
             c, cqi = self.coaster_pose(targets[i])
             mp.append(p), mq.append(q), lin.append(v), ang.append(w), cp.append(c), cq.append(cqi)
-            clear.append(self.gripper_clear(i))
+            if on_pairs is not None:
+                on.append(bool(on_pairs[i][targets[i]]))
+            else:  # only a mug near its coaster can be set down; farther away the flag does not count
+                near = math.hypot(p[0] - c[0], p[1] - c[1]) < self.scoring.place_zero_dist + 0.01
+                on.append(near and self.on_coaster(i, targets[i]))
+            bottom.append(self.mug_lowest_z(i))
             reach.append(self.fingertip_reached(i))
             grasp.append(self.grasp_contact(i))
         t = lambda v: torch.tensor(np.asarray(v, dtype=np.float32))  # noqa: E731
         b = lambda v: torch.tensor(v, dtype=torch.bool)  # noqa: E731
         self.scorer.update(mug_pos_w=t(mp), mug_quat_w=t(mq), mug_lin_vel_w=t(lin), mug_ang_vel_w=t(ang),
                            coaster_pos_w=t(cp), coaster_quat_w=t(cq), table_z=self.task.surface_z,
-                           gripper_clear=b(clear), reached=b(reach), grasp_contact=b(grasp),
-                           action=t(np.tile(a, (n, 1))), mug_height=self._scene.heights)
+                           on_coaster=b(on), reached=b(reach), grasp_contact=b(grasp),
+                           action=t(np.tile(a, (n, 1))), mug_height=self._scene.heights, mug_bottom_z=t(bottom))
 
     def mug_targets(self) -> list[int]:
         """Coaster index each mug is scored against at this step. With ``pairing="outcome"`` (the default) any mug
-        may go on any coaster, one mug per coaster: see ``pair_by_outcome``. The distance is the one the scorer
-        uses, from the mug centre to the coaster origin in the horizontal plane. A mug whose centre is outside the
-        height range of a placement (the scorer's range above the coaster top, for that mug's height) counts as
-        outside the coaster's zone, so a mug carried over a coaster does not take it from the mug standing on it."""
+        may go on any coaster, one mug per coaster: the pairing with the most place points (``pair_by_outcome``),
+        from whether each mug stands on each coaster (``on_coaster``) and the distance the scorer uses, from the
+        centre of the mug's base (its origin) to the coaster origin in the horizontal plane. A mug whose centre is
+        outside the height range of a placement (the scorer's range above the coaster top, for that mug's height),
+        or that has fallen over (tilted ``place_max_tilt_deg`` or more), counts as outside the coaster's zone, so a
+        mug carried over a coaster or lying next to it does not take it from the mug standing on it."""
+        return self._pairing()[0]
+
+    def _pairing(self) -> tuple[list[int], np.ndarray | None]:
+        """``mug_targets`` and, with the outcome pairing of several mugs, ``on[i][j]``: mug i stands on coaster j
+        (computed for the pairs within the zone, False for the others); None otherwise."""
         n = self.n_mugs
         if n == 1 or self.pairing == "fixed":
-            return list(self.layout.targets)
+            return list(self.layout.targets), None
         cfg = self.scoring
         dist = np.zeros((n, n))
         for i in range(n):
@@ -468,18 +496,21 @@ class GeniacEnv(gym.Env):
             h = 0.5 * height
             limit = place_height_limit(cfg, height)
             p, q = self.mug_pose(i)
-            w, x, y, z = q / np.linalg.norm(q)
-            cx = p[0] + h * 2.0 * (x * z + w * y)
-            cy = p[1] + h * 2.0 * (y * z - w * x)
-            cz = p[2] + h * (1.0 - 2.0 * (x * x + y * y))
+            _, x, y, _ = q / np.linalg.norm(q)
+            axis_z = 1.0 - 2.0 * (x * x + y * y)  # vertical component of the mug's body axis
+            cz = p[2] + h * axis_z
+            fallen = math.degrees(math.acos(min(1.0, max(-1.0, axis_z)))) >= cfg.place_max_tilt_deg
             for j in range(n):
                 c, _ = self.coaster_pose(j)
                 above = cz - (c[2] + cfg.coaster_thickness)
-                if -PLACE_PENETRATION_TOL_M <= above <= limit:
-                    dist[i, j] = math.hypot(cx - c[0], cy - c[1])
+                if not fallen and -PLACE_PENETRATION_TOL_M <= above <= limit:  # the base centre's distance
+                    dist[i, j] = math.hypot(p[0] - c[0], p[1] - c[1])
                 else:
                     dist[i, j] = math.inf
-        return pair_by_outcome(dist, cfg.place_zero_dist)
+        on = np.zeros((n, n), dtype=bool)
+        for i, j in zip(*np.nonzero(dist < cfg.place_zero_dist), strict=True):
+            on[i, j] = self.on_coaster(int(i), int(j))
+        return pair_by_outcome(dist, cfg.place_zero_dist, on, cfg.place_full_dist, cfg.place_coaster_share), on
 
     def fingertip_reached(self, i: int) -> bool:
         """True when a fingertip pad of either gripper is within ``reach_dist`` of mug i."""
@@ -493,6 +524,54 @@ class GeniacEnv(gym.Env):
                 for g in self._geoms_near(pad, i, dist):
                     if mujoco.mj_geomDistance(m, d, pad, g, dist, self._fromto) < dist:
                         return True
+        return False
+
+    def mug_lowest_z(self, i: int) -> float:
+        """World height of the lowest point of mug i's collision shape (for the lift). Uses the positions of the last
+        physics step (after ``set_mug_pose`` call ``mujoco.mj_forward`` first)."""
+        pts, owner = self.objects.mug_points[i]
+        d = self.data
+        z = d.geom_xpos[owner, 2] + np.einsum("pk,pk->p", d.geom_xmat[owner, 6:9], pts)
+        return float(z.min())
+
+    def on_coaster(self, i: int, j: int) -> bool:
+        """True when mug i touches coaster j and touches nothing else except possibly the robot (the arms and
+        grippers) and other mugs: not the table, a pallet of the belt or another coaster. Touching: in contact, or
+        closer than ``TOUCH_MARGIN_M``. Uses the positions of the last physics step (after ``set_mug_pose`` call
+        ``mujoco.mj_forward`` first)."""
+        if not self._touches(i, self.objects.coaster_geom_array[j]):
+            return False
+        others = np.ones(self.model.ngeom, dtype=bool)
+        others[self._scene.robot_geom_array] = False
+        for mug in self.objects.mug_geom_array:  # its own pieces, and other mugs: a mug beside it does not count
+            others[mug] = False
+        others[self.objects.coaster_geom_array[j]] = False
+        return not self._touches(i, np.flatnonzero(others))
+
+    def _touches(self, i: int, geoms: np.ndarray) -> bool:
+        """Whether mug i touches any of ``geoms``: a geom that can collide with a piece of the mug (contype and
+        conaffinity) is closer to it than ``TOUCH_MARGIN_M`` (the distance is negative when they penetrate). Only
+        pairs that can come that close are measured: the piece's bounding sphere against the geom's bounding box
+        (for a plane, its half-space) is a lower bound of their distance."""
+        m, d = self.model, self.data
+        mug = self.objects.mug_geom_array[i]
+        geoms = np.asarray(geoms, dtype=np.int64)
+        if len(geoms) == 0:
+            return False
+        can_collide = (((m.geom_contype[geoms][:, None] & m.geom_conaffinity[mug][None, :]) != 0)
+                       | ((m.geom_conaffinity[geoms][:, None] & m.geom_contype[mug][None, :]) != 0))
+        # Centres of the mug's pieces in the frame of each geom (geom_xmat maps geom to world).
+        rel = d.geom_xpos[mug][None, :, :] - d.geom_xpos[geoms][:, None, :]
+        local = np.einsum("gji,gpj->gpi", d.geom_xmat[geoms].reshape(-1, 3, 3), rel)
+        aabb = m.geom_aabb[geoms]  # centre and half-sizes of each geom's bounding box, in its frame
+        outside = np.maximum(np.abs(local - aabb[:, None, :3]) - aabb[:, None, 3:], 0.0)
+        gap = np.linalg.norm(outside, axis=2)
+        plane = m.geom_type[geoms] == mujoco.mjtGeom.mjGEOM_PLANE
+        gap[plane] = local[plane, :, 2]
+        near = can_collide & (gap - m.geom_rbound[mug][None, :] < TOUCH_MARGIN_M)
+        for a, b in zip(*np.nonzero(near), strict=True):
+            if mujoco.mj_geomDistance(m, d, int(geoms[a]), int(mug[b]), TOUCH_MARGIN_M, self._fromto) < TOUCH_MARGIN_M:
+                return True
         return False
 
     def _geoms_near(self, g0: int, i: int, dist: float) -> np.ndarray:
@@ -523,8 +602,9 @@ class GeniacEnv(gym.Env):
         return any(touched[(side, 0)] and touched[(side, 1)] for side in self.arms)
 
     def gripper_clear(self, i: int) -> bool:
-        """True when no robot part touches mug i and every fingertip pad is at least 3 cm from it."""
-        m, d = self.model, self.data
+        """True when no robot part touches mug i (no contact between a robot geom and the mug). For analysis only: the
+        scorer does not use it (a mug touched lightly by the robot still counts as set down, see ``grasp_contact``)."""
+        d = self.data
         mug_geoms = self.objects.mug_geoms[i]
         mug_set = set(mug_geoms)
         robot = set(self.robot_geoms)
@@ -532,14 +612,6 @@ class GeniacEnv(gym.Env):
             c = d.contact[k]
             if (c.geom1 in mug_set and c.geom2 in robot) or (c.geom2 in mug_set and c.geom1 in robot):
                 return False
-        mug_pos = d.xpos[self.objects.mug_body[i]]
-        for arm in self.arms.values():
-            for pad in arm.pads:
-                if np.linalg.norm(d.geom_xpos[pad] - mug_pos) > 0.25:
-                    continue
-                for g in self._geoms_near(pad, i, PAD_CLEAR_M):
-                    if mujoco.mj_geomDistance(m, d, pad, g, PAD_CLEAR_M, self._fromto) < PAD_CLEAR_M:
-                        return False
         return True
 
     def _info(self, res=None, initial: bool = False) -> dict:
@@ -548,6 +620,7 @@ class GeniacEnv(gym.Env):
         val = lambda x: None if x != x else float(x)  # noqa: E731  NaN -> None
         mugs = [{"reached": bool(res["reached"][i]), "grasped": bool(res["grasped"][i]),
                  "lifted": bool(res["lifted"][i]), "placed": bool(res["placed"][i]),
+                 "on_coaster": bool(res["on_coaster"][i]),
                  "place_frac": float(res["place_frac"][i]), "place_dist": val(float(res["place_dist"][i])),
                  "upright": bool(res["upright"][i]), "handle_frac": float(res["handle_frac"][i]),
                  "handle_error_deg": val(float(res["handle_error_deg"][i])), "time_frac": float(res["time_frac"][i]),

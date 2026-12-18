@@ -157,10 +157,31 @@ class Objects:
         self.mug_geoms = [[g for g in range(m.ngeom) if m.geom_bodyid[g] == b and m.geom_contype[g]]
                           for b in self.mug_body]
         self.mug_geom_array = [np.array(gs, dtype=np.int64) for gs in self.mug_geoms]
+        # The points that bound each mug's collision shape (mesh vertices, box corners) in their geom frames, and the
+        # geom of each point: the lowest of them is the mug's lowest point (``mug_lowest_z``).
+        self.mug_points = [_hull_points(m, gs) for gs in self.mug_geoms]
         self.coaster_body = [m.body(f"coaster{j}/coaster").id for j in range(spec.n_coasters)]
         self.coaster_mocap = [m.body_mocapid[b] for b in self.coaster_body]
         self.coaster_geoms = [[g for g in range(m.ngeom) if m.geom_bodyid[g] == b and m.geom_contype[g]]
                               for b in self.coaster_body]
+        self.coaster_geom_array = [np.array(gs, dtype=np.int64) for gs in self.coaster_geoms]
+
+
+def _hull_points(m: mujoco.MjModel, geoms: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Points in each geom's frame whose convex hull is the geom's collision shape (mesh vertices; box corners), and
+    the geom index of each point."""
+    pts, owner = [], []
+    for g in geoms:
+        if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH:
+            k = m.geom_dataid[g]
+            p = m.mesh_vert[m.mesh_vertadr[k]:m.mesh_vertadr[k] + m.mesh_vertnum[k]]
+        elif m.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX:
+            p = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * m.geom_size[g]
+        else:
+            raise ValueError(f"mug collision geom {m.geom(g).name!r}: only meshes and boxes are supported")
+        pts.append(np.asarray(p, dtype=np.float64))
+        owner.append(np.full(len(p), g, dtype=np.int64))
+    return np.concatenate(pts), np.concatenate(owner)
 
 
 # ---------------------------------------------------------------------------------------------------- math

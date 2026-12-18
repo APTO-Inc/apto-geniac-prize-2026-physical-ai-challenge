@@ -41,6 +41,20 @@ POLICIES = textwrap.dedent('''
 
         def act(self, observation):
             return np.zeros(15, dtype=np.float32)
+
+
+    class ExitsAtStep5(Hold):
+        def reset(self):
+            super().reset()
+            self.k = 0
+
+        def act(self, observation):
+            self.k += 1
+            if self.k == 6:
+                import os
+
+                os._exit(3)  # the process dies in the sixth act, after five completed steps
+            return super().act(observation)
 ''')
 
 
@@ -84,7 +98,7 @@ def test_isolated_policy_gives_the_same_episode(policy_file, task, n, mugs, seed
 
 
 @pytest.mark.parametrize(("cls", "code"), [("Raises", "raised"), ("WrongShape", "bad_shape")])
-def test_isolated_policy_failure_scores_zero_for_every_mug(policy_file, cls, code):
+def test_isolated_policy_failure_on_the_first_act_scores_zero_for_every_mug(policy_file, cls, code):
     env = GeniacEnv("table", cameras=None, n_mugs=2, episode_s=1.0)
     remote = LocalIsolatedPolicy(env, f"{policy_file}:{cls}")
     try:
@@ -92,6 +106,24 @@ def test_isolated_policy_failure_scores_zero_for_every_mug(policy_file, cls, cod
         assert r["score"] == 0.0 and r["error_code"] == code and r["n_mugs"] == 2 and len(r["mugs"]) == 2
         r = run_policy(env, remote, 1)  # the policy process still answers after a failed call
         assert r["error_code"] == code
+    finally:
+        remote.close()
+
+
+def test_a_dead_policy_process_ends_the_episode_and_the_later_ones_score_zero(policy_file):
+    """The episode in which the process dies is scored as it stands after its last completed step (as the same
+    policy stopped there in the evaluating process); every later episode fails in reset and scores 0."""
+    env = GeniacEnv("table", cameras=None, n_mugs=2, mugs="random", episode_s=1.0)
+    seed = 1170003
+    local = run_policy(GeniacEnv("table", cameras=None, n_mugs=2, mugs="random", episode_s=5 / 30), Hold(), seed)
+    remote = LocalIsolatedPolicy(env, f"{policy_file}:ExitsAtStep5")
+    try:
+        r = run_policy(env, remote, seed)
+        assert r["error_code"] == "dead" and r["steps"] == 5
+        for key in ("score", "mugs", "mugs_placed", "reached", "mean_sq_jerk"):
+            assert r[key] == local[key], key
+        later = run_policy(env, remote, seed)
+        assert later["error_code"] == "dead" and later["steps"] == 0 and later["score"] == 0.0
     finally:
         remote.close()
 

@@ -7,7 +7,7 @@ the belt which grasp window) on a private copy of the simulation, started from t
 candidate only if its trial
 
 * places the mug fully (every stage, full handle credit) on the chosen coaster, and the mug stays settled from then
-  on (the leaving hand never comes back within 3 cm of it),
+  on (the leaving hand never touches it again),
 * leaves every mug placed before it placed, with an unchanged time to place,
 * touches no other mug with the robot, makes no mug touch another and brings the two arms into no contact.
 
@@ -136,7 +136,7 @@ class Trial:
                 t_place = info["mugs"][mug]["time_to_place_s"]
                 if settled_at is None:
                     settled_at = t_place
-                elif t_place != settled_at:  # e.g. the leaving hand came back within 3 cm of the mug
+                elif t_place != settled_at:  # e.g. the leaving hand touched the mug again
                     bad.append("place interrupted after settling")
                 if bad:
                     break

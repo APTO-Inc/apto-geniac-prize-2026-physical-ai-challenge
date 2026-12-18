@@ -17,10 +17,10 @@ TASK_TEXT_MUGS = ("Pick up each mug and place it upright on a coaster of its own
 # episode (on average 67 ms per step), so 60 s for one mug (30 s episode), 120 s for two and 180 s for three.
 POLICY_TIME_LIMIT_S = 60.0
 POLICY_TIME_PER_S = 30.0
-EPISODE_KEYS = ("score", "reached", "grasped", "lifted", "placed", "place_frac", "place_dist", "upright", "handle_frac",
-                "handle_error_deg", "time_frac", "all_stages", "time_to_place_s", "mean_sq_jerk")
-MUG_KEYS = ("score", "reached", "grasped", "lifted", "placed", "place_frac", "place_dist", "upright", "handle_frac",
-            "handle_error_deg", "time_frac", "all_stages", "time_to_place_s", "coaster", "model")
+EPISODE_KEYS = ("score", "reached", "grasped", "lifted", "placed", "on_coaster", "place_frac", "place_dist", "upright",
+                "handle_frac", "handle_error_deg", "time_frac", "all_stages", "time_to_place_s", "mean_sq_jerk")
+MUG_KEYS = ("score", "reached", "grasped", "lifted", "placed", "on_coaster", "place_frac", "place_dist", "upright",
+            "handle_frac", "handle_error_deg", "time_frac", "all_stages", "time_to_place_s", "coaster", "model")
 
 
 def task_text(n_mugs: int) -> str:
@@ -84,13 +84,12 @@ def run_expert(env, seed: int, expert_kwargs: dict | None = None, until: str = "
 
 
 def failed_summary(n_mugs: int = 1, models: list[str] | None = None) -> dict:
-    """The result of an episode that ended with a policy error: 0 points, no stage reached. ``models``: the mug
-    models of the episode (None for each mug if not given)."""
+    """The result of an episode that ended with a policy error before its first step was completed: 0 points, no
+    stage reached. ``models``: the mug models of the episode (None for each mug if not given)."""
     models = list(models) if models is not None else [None] * n_mugs
-    mug = {"score": 0.0, "reached": False, "grasped": False, "lifted": False, "placed": False, "place_frac": 0.0,
-           "place_dist": None, "upright": False,
-           "handle_frac": 0.0, "handle_error_deg": None, "time_frac": 0.0, "all_stages": False,
-           "time_to_place_s": None}
+    mug = {"score": 0.0, "reached": False, "grasped": False, "lifted": False, "placed": False, "on_coaster": False,
+           "place_frac": 0.0, "place_dist": None, "upright": False, "handle_frac": 0.0, "handle_error_deg": None,
+           "time_frac": 0.0, "all_stages": False, "time_to_place_s": None}
     return {**mug, "mean_sq_jerk": None, "n_mugs": n_mugs, "mugs_placed": 0, "mug_models": models,
             "mugs": [{**mug, "coaster": None, "model": models[i]} for i in range(n_mugs)]}
 
@@ -99,11 +98,14 @@ def run_policy(env, policy, seed: int, on_frame: Callable | None = None,
                time_limit_s: float | None = None) -> dict:
     """One full episode of a policy (``policy.reset()`` then ``policy.act(obs)`` every step).
 
-    The episode scores 0 and ``error`` says why when the policy raises an exception, returns anything other than
-    16 finite values, or uses more than ``time_limit_s`` of inference time in total (default: ``policy_time_limit``
-    of the episode length). The inference time is the time spent in the policy's own calls, ``reset()`` and every
-    ``act()``; the simulation, the rendering and the scoring are not counted. ``error_code`` is one of ``raised``,
-    ``bad_shape``, ``not_finite``, ``time_limit``, ``dead``.
+    The episode ends early, and ``error`` says why, when the policy raises an exception, returns anything other
+    than 16 finite values, or uses more than ``time_limit_s`` of inference time in total (default:
+    ``policy_time_limit`` of the episode length). It is then scored as the scene stands after the last completed
+    step (the last step is that one: a mug standing on the coaster then counts as placed); the failed call's action
+    is not applied. When no step was completed (the failure is in ``reset()`` or in the first ``act()``), the episode
+    scores 0. The inference time is the time spent in the policy's own calls, ``reset()`` and every ``act()``; the
+    simulation, the rendering and the scoring are not counted. ``error_code`` is one of ``raised``, ``bad_shape``,
+    ``not_finite``, ``time_limit``, ``dead``.
 
     ``policy`` is a policy object, or an :class:`geniac_sim.isolated.RemotePolicy` for a policy in its own process
     (then the observation is handed over before the clock starts, and the policy's exception text stays in its
@@ -124,7 +126,7 @@ def run_policy(env, policy, seed: int, on_frame: Callable | None = None,
         policy.reset()
     except PolicyFailure as e:
         code, error = e.code, _FAILURE_TEXT[e.code].format(call="reset")
-    except Exception as e:  # noqa: BLE001 - any failure of the policy scores 0
+    except Exception as e:  # noqa: BLE001 - any failure of the policy ends the episode
         code, error = "raised", f"reset raised {type(e).__name__}: {e}"
     t_policy += time.perf_counter() - tp
     truncated = False
@@ -137,7 +139,7 @@ def run_policy(env, policy, seed: int, on_frame: Callable | None = None,
         except PolicyFailure as e:
             code, error = e.code, _FAILURE_TEXT[e.code].format(call="act")
             break
-        except Exception as e:  # noqa: BLE001 - any failure of the policy scores 0
+        except Exception as e:  # noqa: BLE001 - any failure of the policy ends the episode
             code, error = "raised", f"act raised {type(e).__name__}: {e}"
             break
         t_policy += time.perf_counter() - tp
@@ -154,7 +156,8 @@ def run_policy(env, policy, seed: int, on_frame: Callable | None = None,
         if on_frame is not None:
             on_frame(obs, action)
         obs, _, _, truncated, info = env.step(action)
-    result = failed_summary(env.n_mugs, env.mug_models) if error else summary(info)
+    # After a failure the episode is scored at its last completed step; with no step completed it scores 0.
+    result = failed_summary(env.n_mugs, env.mug_models) if info is None else summary(info)
     # the scripted expert behind --policy expert: why it did not run the layout (e.g. a belt speed it cannot plan for)
     skipped = getattr(getattr(policy, "expert", None), "skip_reason", None)
     return {"seed": seed, "task": env.task.name, **result, "steps": env.steps, "error": error, "error_code": code,

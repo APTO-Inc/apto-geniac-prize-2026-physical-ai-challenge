@@ -235,12 +235,13 @@ def _scorer_step(scorer, origins, quats, heights=None, coaster=(0.4, 0.0, 1.0), 
                   mug_lin_vel_w=torch.zeros(n, 3), mug_ang_vel_w=torch.zeros(n, 3),
                   coaster_pos_w=torch.tensor([coaster] * n, dtype=torch.float32),
                   coaster_quat_w=torch.tensor([[1.0, 0.0, 0.0, 0.0]] * n), table_z=table_z,
-                  gripper_clear=torch.ones(n, dtype=torch.bool), mug_height=heights)
+                  on_coaster=torch.ones(n, dtype=torch.bool), mug_height=heights)
 
 
 def test_scorer_uses_each_rows_height():
-    """Two rows with different heights, both upright on the coaster: both placed; a tilted mug's centre (and so the
-    place distance) follows its own height."""
+    """Two rows with different heights, both upright on the coaster: both placed. Tilted about the base centre over
+    the coaster centre, each mug's centre moves by its own half height, but the place distance is that of the base
+    centre: 0 for both."""
     cfg = scoring_cfg()
     heights = torch.tensor([MUG_HEIGHT, mug_models.get("teacup").height])
     top = 1.0 + cfg.coaster_thickness
@@ -255,9 +256,8 @@ def test_scorer_uses_each_rows_height():
     for _ in range(31):
         _scorer_step(s, [(0.4, 0.0, top + 0.0005)] * 2, [q] * 2, heights)
     r = s.result()
-    expected = 0.5 * heights.numpy() * math.sin(tilt)
-    assert r["place_dist"].numpy() == pytest.approx(expected, abs=2e-5)
-    assert r["upright"].tolist() == [True, True]
+    assert r["place_dist"].numpy() == pytest.approx([0.0, 0.0], abs=1e-6)
+    assert r["placed"].tolist() == [True, True] and r["upright"].tolist() == [True, True]
 
 
 def test_place_height_limit_keeps_the_margin_above_the_upright_centre():
@@ -318,19 +318,24 @@ def test_pairing_uses_each_mugs_height():
     assert env.mug_targets()[1] == 1
 
 
-def test_teacup_on_a_coaster_scores_in_the_environment():
+@pytest.mark.parametrize("offset", [0.009, 0.011])
+def test_teacup_on_a_coaster_scores_in_the_environment(offset):
+    """Set down with its base centre 0.9 cm from the coaster centre: full placement; 1.1 cm: on the coaster, 39.78 of
+    the 40 place points, not a full placement."""
     env = GeniacEnv("table", cameras=None, mugs="teacup", episode_s=2.0)
     obs, _ = env.reset(seed=2)
     c, cq = env.coaster_pose(0)
     yaw = math.degrees(2 * math.atan2(cq[3], cq[0]))
-    env.set_mug_pose(0, (c[0] + 0.01, c[1], TABLE_TOP_Z + COASTER_THICKNESS + 0.0005), quat_z(yaw))
+    env.set_mug_pose(0, (c[0] + offset, c[1], TABLE_TOP_Z + COASTER_THICKNESS + 0.0005), quat_z(yaw))
     a = obs["state"].copy()
     a[14:] = 0.0
     truncated = False
     while not truncated:
         obs, _, _, truncated, info = env.step(a)
-    assert info["placed"] and info["upright"] and info["handle_frac"] == pytest.approx(1.0)
-    assert info["place_dist"] == pytest.approx(0.01, abs=0.002) and not info["lifted"]
+    assert info["on_coaster"] and info["upright"] and info["handle_frac"] == pytest.approx(1.0)
+    assert info["place_dist"] == pytest.approx(offset, abs=2e-4) and not info["lifted"]
+    assert info["placed"] is (offset < 0.01)
+    assert 40.0 * info["place_frac"] == pytest.approx(40.0 if offset < 0.01 else 39.78, abs=0.01)
 
 
 # ---------------------------------------------------------------------------------------------------- rendering

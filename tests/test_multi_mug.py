@@ -15,7 +15,7 @@ from geniac_sim.rollout import policy_time_limit
 from geniac_sim.scene import COASTER_RADIUS, COASTER_THICKNESS, TABLE_TOP_Z, quat_z
 from geniac_sim.scoring import ScoringCfg
 
-ZONE = ScoringCfg().place_zero_dist  # 6 cm
+ZONE = ScoringCfg().place_zero_dist  # 10 cm
 
 # Layouts and appearance of v0.1.0 (git tag v0.1.0) for some seeds: one-mug episodes must stay exactly the same.
 V010 = {
@@ -142,13 +142,14 @@ def test_table_sampler_keeps_every_distance(n):
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_circle_sampler_spacing_and_coaster_region(n):
     """The mugs keep their spacing along the belt; every coaster stands in its disc, clear of the belt, and the
-    coasters are far enough apart that their 6 cm zones never overlap; the coasters cover their disc."""
+    coasters are far enough apart that a mug centre on one coaster is outside every other coaster's 10 cm zone;
+    the coasters cover their disc."""
     env = GeniacEnv("circle", cameras=None, n_mugs=n)
     r = env.task.ranges
     length = 2 * math.pi * RADIUS
     radius = r.coaster_region_radius[n - 1]
     assert radius + COASTER_RADIUS <= INNER_EDGE - 0.005  # 5 mm or more between a coaster and the belt
-    assert r.min_coaster_coaster > 2 * ZONE
+    assert r.min_coaster_coaster >= COASTER_RADIUS + ZONE
     centre = np.array(r.coaster_xy)
     pts_all = []
     for seed in range(1000):
@@ -264,6 +265,65 @@ def test_pairing_three_mugs_and_ties():
     assert pair_by_outcome(dist, ZONE) == [1, 0, 2]
 
 
+def test_pairing_zones_of_the_layouts():
+    """Table: the coasters' 10 cm zones never overlap. Belt (17 cm apart): they may, but only more than 7 cm from both
+    centres; a mug whose base centre is over a coaster is outside every other zone."""
+    table, circle = GeniacEnv("table", cameras=None).task.ranges, GeniacEnv("circle", cameras=None).task.ranges
+    assert table.min_coaster_coaster > 2 * ZONE
+    assert circle.min_coaster_coaster - ZONE > COASTER_RADIUS
+    assert scoring_cfg().place_zero_dist == ScoringCfg().place_zero_dist == ZONE
+
+
+def test_pairing_mug_between_two_coasters():
+    # Coasters 17 cm apart (the belt's smallest spacing); mug 0 halfway, 8.5 cm from each, mug 1 far away: mug 0 is
+    # scored on the first coaster of equal distance, which gives the same points as the other.
+    mid = [[0.085, 0.085], [0.40, 0.40]]
+    assert pair_by_outcome(np.array(mid), ZONE) == [0, 1]
+    # Slightly nearer the second coaster: it takes that one.
+    assert pair_by_outcome(np.array([[0.086, 0.084], [0.40, 0.40]]), ZONE) == [1, 0]
+    # Mug 1 set down on the first coaster: mug 0 moves to the second, both keep their own distance.
+    assert pair_by_outcome(np.array([[0.084, 0.086], [0.01, 0.18]]), ZONE) == [1, 0]
+
+
+def test_pairing_two_mugs_near_one_coaster():
+    # Mug 0 at 3 cm, mug 1 at 8 cm from coaster 0; coaster 1 is beyond both zones: the closer mug has the coaster.
+    assert pair_by_outcome(np.array([[0.03, 0.25], [0.08, 0.30]]), ZONE) == [0, 1]
+    assert pair_by_outcome(np.array([[0.08, 0.30], [0.03, 0.25]]), ZONE) == [1, 0]
+
+
+def test_pairing_gives_the_most_distance_points():
+    """With coasters at least 17 cm apart (the smallest spacing of both scenes), the pairing by the smallest sum of
+    capped distances is also a pairing with the most points of the distance part (full up to 1 cm, none from
+    10 cm)."""
+    import itertools
+
+    import torch
+
+    from geniac_sim.scoring import place_fraction
+
+    cfg = ScoringCfg()
+
+    def frac(d):
+        return float(place_fraction(torch.tensor(d, dtype=torch.float64), cfg.place_full_dist, cfg.place_zero_dist,
+                                    torch.tensor(False), cfg.place_coaster_share)) if d < ZONE else 0.0
+
+    rng = np.random.default_rng(0)
+    checked = 0
+    while checked < 3000:
+        n = int(rng.integers(2, 4))
+        coasters = rng.uniform(-0.25, 0.25, (n, 2))
+        if any(np.linalg.norm(coasters[i] - coasters[j]) < 0.17 for i in range(n) for j in range(i)):
+            continue
+        mugs = coasters[rng.integers(0, n, n)] + rng.normal(0.0, 0.05, (n, 2))
+        if any(np.linalg.norm(mugs[i] - mugs[j]) < 0.06 for i in range(n) for j in range(i)):
+            continue  # two mug centres closer than any two mugs can stand
+        dist = np.linalg.norm(mugs[:, None, :] - coasters[None, :, :], axis=-1)
+        chosen = pair_by_outcome(dist, ZONE)
+        best = max(sum(frac(dist[i, j]) for i, j in enumerate(p)) for p in itertools.permutations(range(n)))
+        assert sum(frac(dist[i, j]) for i, j in enumerate(chosen)) == pytest.approx(best, abs=1e-12)
+        checked += 1
+
+
 def _settle_on(env, i: int, j: int, offset=(0.0, 0.0)):
     c, cq = env.coaster_pose(j)
     yaw = math.degrees(2 * math.atan2(cq[3], cq[0]))
@@ -307,8 +367,8 @@ def _run_scenario(n: int, moves: dict, steps: int, seed: int = 11, **kw):
     a[14:] = 0.0
     info = None
     for k in range(steps):
-        for i, j in moves.get(k, []):
-            _settle_on(env, i, j)
+        for i, j, *offset in moves.get(k, []):
+            _settle_on(env, i, j, *offset)
         obs, _, _, truncated, info = env.step(a)
     assert truncated
     return info
@@ -318,7 +378,7 @@ def test_placed_mug_keeps_its_credit_and_time_while_another_waits():
     info = _run_scenario(2, {0: [(0, 1)]}, 75)
     a, b = info["mugs"]
     assert a["placed"] and a["upright"] and a["handle_frac"] == pytest.approx(1.0) and a["coaster"] == 1
-    assert a["time_to_place_s"] == pytest.approx(1.0, abs=0.07) and a["time_frac"] == pytest.approx(1.0)
+    assert a["time_to_place_s"] == pytest.approx(1 / 30, abs=0.07) and a["time_frac"] == pytest.approx(1.0)
     w = env_weights()
     assert a["score"] == pytest.approx(w.w_place + w.w_upright + w.w_handle + w.w_time, abs=1e-5)
     assert b["score"] == 0.0 and b["coaster"] == 0
@@ -327,8 +387,27 @@ def test_placed_mug_keeps_its_credit_and_time_while_another_waits():
     # the second mug placed later leaves the first one's time unchanged
     info2 = _run_scenario(2, {0: [(0, 1)], 45: [(1, 0)]}, 90)
     assert info2["mugs"][0]["time_to_place_s"] == a["time_to_place_s"]
-    assert info2["mugs"][1]["time_to_place_s"] == pytest.approx(2.5, abs=0.07)
+    assert info2["mugs"][1]["time_to_place_s"] == pytest.approx(1.5 + 1 / 30, abs=0.07)
     assert info2["placed"] and info2["time_to_place_s"] == info2["mugs"][1]["time_to_place_s"]
+
+
+def test_each_mug_earns_its_own_share_of_the_place_points():
+    # Mug 0 set down 3.5 cm from the centre of coaster 1 (34.44 of 40 place points); mug 1 8 cm from coaster 0, where
+    # it rests slightly tilted on the rim with one side on the table (only the distance part). Upright, handle and
+    # time of each mug are scaled by its own share.
+    info = _run_scenario(2, {0: [(0, 1, (0.035, 0.0)), (1, 0, (0.08, 0.0))]}, 60)
+    w = env_weights()
+    a, b = info["mugs"]
+    assert [a["coaster"], b["coaster"]] == [1, 0]
+    assert 100.0 * w.w_place * a["place_frac"] == pytest.approx(34.44, abs=0.01)
+    assert a["on_coaster"] and not b["on_coaster"]
+    assert COASTER_RADIUS < b["place_dist"] < ZONE
+    assert b["place_frac"] == pytest.approx(0.5 * (ZONE - b["place_dist"]) / (ZONE - 0.01), abs=1e-6)
+    for mug in (a, b):
+        assert mug["upright"] and mug["time_frac"] == pytest.approx(1.0)
+        share = w.w_place + w.w_upright + w.w_handle * mug["handle_frac"] + w.w_time
+        assert mug["score"] == pytest.approx(mug["place_frac"] * share, abs=1e-5)
+    assert info["score"] == pytest.approx((a["score"] + b["score"]) / 2) and not info["placed"]
 
 
 def test_swapping_coasters_gives_the_same_score():

@@ -140,3 +140,94 @@ def test_practice_seeds():
     for task in ("table", "circle"):
         seeds = practice_seeds(task)
         assert len(seeds) == 100 and len(set(seeds)) == 100
+
+
+# ---------------------------------------------------------------------------------------------------- robot clear
+def _robot_touches(env, i: int) -> bool:
+    """Any contact between a robot geom and mug i, read from MuJoCo's contact list (independent of gripper_clear)."""
+    robot, mug = set(env.robot_geoms), set(env.objects.mug_geoms[i])
+    return any((c.geom1 in robot and c.geom2 in mug) or (c.geom2 in robot and c.geom1 in mug)
+               for c in env.data.contact[:env.data.ncon])
+
+
+def _min_pad_distance(env, i: int, pad: int) -> float:
+    import mujoco
+
+    fromto = np.zeros(6)
+    return min(mujoco.mj_geomDistance(env.model, env.data, pad, g, 0.05, fromto) for g in env.objects.mug_geoms[i])
+
+
+def _mug_beside_pad(env, i: int, pad: int, gap: float) -> None:
+    """Put mug i upright beside fingertip pad ``pad`` (along +y), its nearest surface ``gap`` from the pad (negative:
+    overlapping), and compute positions and contacts."""
+    import mujoco
+
+    from geniac_sim.scene import quat_z
+
+    p = env.data.geom_xpos[pad].copy()
+    lo, hi = 0.0, 0.2
+    for _ in range(60):  # bisection on the centre offset
+        mid = 0.5 * (lo + hi)
+        env.set_mug_pose(i, (p[0], p[1] + mid, p[2] - 0.05), quat_z(0.0))
+        mujoco.mj_forward(env.model, env.data)
+        if _min_pad_distance(env, i, pad) < gap:
+            lo = mid
+        else:
+            hi = mid
+    env.set_mug_pose(i, (p[0], p[1] + hi, p[2] - 0.05), quat_z(0.0))
+    mujoco.mj_forward(env.model, env.data)
+
+
+@pytest.mark.parametrize("n_mugs", [1, 2])
+def test_robot_counts_as_clear_of_a_mug_when_nothing_touches_it(n_mugs):
+    """Clear means no contact between a robot geom and the mug; there is no distance requirement (an open hand 1 mm
+    away is clear), and with several mugs it is decided per mug."""
+    env = GeniacEnv("table", cameras=None, n_mugs=n_mugs)
+    env.reset(seed=0)
+    pad = env.arms["right"].pads[0]
+    i = n_mugs - 1  # with two mugs: mug 1 at the hand, mug 0 where the layout put it
+    _mug_beside_pad(env, i, pad, 0.001)
+    assert 0.0005 < _min_pad_distance(env, i, pad) < 0.0015
+    assert env.gripper_clear(i)
+    _mug_beside_pad(env, i, pad, -0.001)  # pressed into the pad: in contact
+    assert _min_pad_distance(env, i, pad) < 0.0
+    assert not env.gripper_clear(i)
+    if n_mugs == 2:
+        assert env.gripper_clear(0)
+
+
+@pytest.mark.slow
+def test_mug_set_down_with_the_open_gripper_still_around_it_counts():
+    """The scripted expert sets mug_hex down on the coaster and opens the gripper. A policy that then holds still, the
+    opened gripper around the mug without touching it, gets the same placement as the expert that backs off."""
+    from geniac_sim.experts import make_expert
+
+    env = GeniacEnv("table", cameras=None, mugs=["mug_hex"])
+    obs, _ = env.reset(seed=0)
+    expert = make_expert(env)
+    expert.reset()
+    actions, phases, touching, pad_cm = [], [], [], []  # per step: action, phase, contact, nearest pad [cm]
+    info = None
+    for _ in range(env.max_steps):
+        a = expert.act(obs)
+        actions.append(np.asarray(a, np.float32).copy())
+        phases.append(expert.phase)
+        obs, _, _, _, info = env.step(a)
+        touching.append(_robot_touches(env, 0))
+        pad_cm.append(100 * min(_min_pad_distance(env, 0, pad) for arm in env.arms.values() for pad in arm.pads))
+    full = info["score"]
+    assert info["placed"] and full > 1.4
+    # Hold points: in the carry phase, the gripper commanded fully open (as at the end), nothing touching the mug.
+    open_cmd = actions[-1][14:]
+    free = [k for k in range(1, len(actions)) if phases[k - 1] == "carry" and not touching[k - 1]
+            and np.allclose(actions[k - 1][14:], open_cmd)]
+    assert free, "the gripper never opened without contact"
+    cuts = [k for k in (free[0], free[0] + 5, free[0] + 15, free[0] + 30, free[0] + 60) if k in free]
+    assert len(cuts) >= 3, cuts
+    assert min(pad_cm[k - 1] for k in cuts) < 3.0  # the open fingers stay within 3 cm of the mug
+    for cut in cuts:
+        obs, _ = env.reset(seed=0)
+        for k in range(env.max_steps):
+            obs, _, _, _, info = env.step(actions[min(k, cut - 1)])
+        assert info["placed"], cut
+        assert info["score"] == pytest.approx(full, abs=0.01), cut

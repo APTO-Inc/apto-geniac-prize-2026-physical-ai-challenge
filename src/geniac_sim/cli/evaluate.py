@@ -9,9 +9,10 @@
 
 Every episode runs its full length (30 s per mug) with all five camera images at full size, as in the official
 evaluation; the policy gets only the observation. Scores use the official scoring weights; with several mugs the
-episode score is the mean of the mugs' scores. An episode scores 0 when the policy raises an exception, returns
-anything other than 16 finite values, or uses more inference time (in reset and act) than the limit: --time-limit
-seconds per 30 s of episode (60 s, so 120 s for two mugs and 180 s for three; the official evaluation measures it on
+episode score is the mean of the mugs' scores. An episode ends early when the policy raises an exception, returns
+anything other than 16 finite values, or uses more inference time (in reset and act) than the limit, and is scored
+as the scene stands after its last completed step (0 if no step was completed): --time-limit seconds per 30 s of
+episode (60 s, so 120 s for two mugs and 180 s for three; the official evaluation measures it on
 the evaluation machine). --isolated runs the policy in its own process, as the official evaluation does. The limit
 does not apply to --policy expert, a reference that reads the simulator state (with several mugs it tries its
 candidates on a copy of the simulation inside act()).
@@ -133,12 +134,12 @@ def print_report(rep: dict) -> None:
     print(f"  reached             {fmt_rate(rep['reached'], n)}")
     print(f"  grasped             {fmt_rate(rep['grasped'], n)}")
     print(f"  lifted              {fmt_rate(rep['lifted'], n)}")
-    print(f"  placed              {fmt_rate(rep['placed'], n)}   (within 1 cm)")
-    print(f"  placed partly       {fmt_rate(rep['placed_partly'], n)}   (1 to 6 cm, partial credit)")
+    print(f"  placed              {fmt_rate(rep['placed'], n)}   (on the coaster, within 1 cm: all 40 place points)")
+    print(f"  placed partly       {fmt_rate(rep['placed_partly'], n)}   (set down within 10 cm, part of the 40)")
     print(f"  upright             {fmt_rate(rep['upright'], n)}")
     print(f"  handle full credit  {fmt_rate(rep['handle_full'], n)}")
     print(f"  all stages          {fmt_rate(rep['all_stages'], n)}   (time bonus not required)")
-    print(f"  policy errors       {fmt_rate(rep['errors'], n)}   (an error scores 0)")
+    print(f"  policy errors       {fmt_rate(rep['errors'], n)}   (an error ends the episode, scored as it stands)")
     print(f"  time bonus          {rep['mean_time_frac']:.4f} of the maximum on average")
     print(f"  tie-breakers: mean time to place {rep['mean_time_to_place_s']} s, mean squared jerk "
           f"{rep['mean_sq_jerk']}")
@@ -171,7 +172,7 @@ def main() -> None:
     ap.add_argument("--video", type=int, default=0, help="write an mp4 of the first N episodes of each task")
     ap.add_argument("--time-limit", type=float, default=POLICY_TIME_LIMIT_S,
                     help="policy inference time in seconds per 30 s of episode (it scales with the episode length); "
-                    "over it the episode scores 0 (0 = no limit)")
+                    "over it the episode ends and is scored at its last completed step (0 = no limit)")
     ap.add_argument("--isolated", action="store_true",
                     help="run the policy in its own process, as the official evaluation does (see geniac_sim.isolated)")
     ap.add_argument("--out", default="eval_results", help="output directory")
@@ -206,7 +207,7 @@ def main() -> None:
                 print(f"  seed {r['seed']:>8}  score {r['score']:.4f}  {models}{placed}lifted {int(r['lifted'])} place "
                       f"{r['place_frac']:.2f} upright {int(r['upright'])} handle {r['handle_frac']:.2f}  "
                       f"({r['wall_s']:.0f} s, inference {r['policy_s']:.0f} s)"
-                      + (f"  ERROR (0 points): {r['error']}" if r["error"] else "")
+                      + (f"  ERROR (episode ended after step {r['steps']}): {r['error']}" if r["error"] else "")
                       + (f"  expert skipped: {r['skipped']}" if r["skipped"] else ""), flush=True)
         reports.append(report(task, rows))
         all_rows += rows
